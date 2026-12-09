@@ -109,7 +109,7 @@ struct CurveEditor: View {
             ctx.stroke(Path { $0.move(to: CGPoint(x: p.x, y: r.minY)); $0.addLine(to: CGPoint(x: p.x, y: r.maxY)) },
                        with: .color(.orange.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             ctx.fill(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(.orange))
-            ctx.draw(Text(String(format: "지금 %.0f°", t)).font(.system(size: 9)).foregroundColor(.orange),
+            ctx.draw(Text(L("now ", "지금 ") + String(format: "%.0f°", t)).font(.system(size: 9)).foregroundColor(.orange),
                      at: CGPoint(x: p.x, y: r.minY + 6))
         }
 

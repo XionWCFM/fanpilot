@@ -1,4 +1,5 @@
 import AppKit
+import FanPilotCore
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -22,7 +23,7 @@ struct FanPilotBarApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("FanPilot 설정", id: "settings") {
+        Window(L("FanPilot Settings", "FanPilot 설정"), id: "settings") {
             SettingsView().environmentObject(model)
         }
         .windowResizability(.contentSize)

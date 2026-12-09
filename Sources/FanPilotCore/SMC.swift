@@ -14,14 +14,14 @@ public enum SMCError: Error, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .serviceNotFound: return "AppleSMC 서비스를 찾을 수 없습니다"
-        case .openFailed(let r): return "AppleSMC 연결 실패 (0x\(String(r, radix: 16)))"
-        case .keyNotFound(let k): return "SMC 키 없음: \(k)"
+        case .serviceNotFound: return L("AppleSMC service not found", "AppleSMC 서비스를 찾을 수 없습니다")
+        case .openFailed(let r): return L("Failed to connect to AppleSMC", "AppleSMC 연결 실패") + " (0x\(String(r, radix: 16)))"
+        case .keyNotFound(let k): return L("SMC key not found: ", "SMC 키 없음: ") + k
         case .callFailed(let k, let r):
-            let hint = r == kIOReturnNotPrivileged ? " — root 권한이 필요합니다 (sudo)" : ""
-            return "SMC 호출 실패 [\(k)] (0x\(String(UInt32(bitPattern: r), radix: 16)))\(hint)"
-        case .smcRejected(let k, let c): return "SMC가 요청을 거부함 [\(k)] (code 0x\(String(c, radix: 16)))"
-        case .unsupportedType(let k, let t): return "지원하지 않는 데이터 타입 [\(k)]: \(t)"
+            let hint = r == kIOReturnNotPrivileged ? L(" — root privileges required (sudo)", " — root 권한이 필요합니다 (sudo)") : ""
+            return L("SMC call failed", "SMC 호출 실패") + " [\(k)] (0x\(String(UInt32(bitPattern: r), radix: 16)))\(hint)"
+        case .smcRejected(let k, let c): return L("SMC rejected the request", "SMC가 요청을 거부함") + " [\(k)] (code 0x\(String(c, radix: 16)))"
+        case .unsupportedType(let k, let t): return L("Unsupported data type", "지원하지 않는 데이터 타입") + " [\(k)]: \(t)"
         }
     }
 }

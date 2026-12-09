@@ -80,7 +80,19 @@ final class ConfigTests: XCTestCase {
         let c = try JSONDecoder.fanpilot.decode(Config.self, from: Data(json.utf8))
         XCTAssertEqual(c.intervalSeconds, 2)
         XCTAssertNil(c.emergencyTemp)
+        XCTAssertEqual(c.language, .en) // language가 없으면 영어
         XCTAssertEqual(c.validate(), [])
+    }
+
+    func testLanguageField() throws {
+        func decode(_ lang: String) throws -> Language {
+            let json = #"{"activeProfile":"a","language":"\#(lang)","profiles":[{"name":"a","mode":"auto"}]}"#
+            return try JSONDecoder.fanpilot.decode(Config.self, from: Data(json.utf8)).language
+        }
+        XCTAssertEqual(try decode("ko"), .ko)
+        XCTAssertEqual(try decode("ko_KR"), .ko)
+        XCTAssertEqual(try decode("EN"), .en)
+        XCTAssertEqual(try decode("fr"), .en) // 모르는 언어도 설정을 깨뜨리지 않는다
     }
 
     func testValidation() {
@@ -88,6 +100,34 @@ final class ConfigTests: XCTestCase {
         c.activeProfile = "nope"
         c.profiles.append(Profile(name: "bad", mode: .fixed, rpm: 0, hotkey: "x"))
         XCTAssertEqual(c.validate().count, 3)
+    }
+}
+
+final class L10nTests: XCTestCase {
+    override func tearDown() { L10n.set(.en) }
+
+    func testDefaultIsEnglishAndSwitches() {
+        L10n.use(nil)
+        XCTAssertEqual(L("Fan", "팬"), "Fan")
+        var c = Config.default
+        c.language = .ko
+        L10n.use(c)
+        XCTAssertEqual(L("Fan", "팬"), "팬")
+        XCTAssertTrue(Config.default.validate().isEmpty)
+        XCTAssertTrue(ConfigError.unknownProfile("x").description.contains("프로필"))
+    }
+
+    func testRemaining() {
+        let now = Date()
+        L10n.set(.en)
+        XCTAssertEqual(formatRemaining(nil, now: now), "until turned off")
+        XCTAssertEqual(formatRemaining(now.addingTimeInterval(15), now: now), "15s left")
+        XCTAssertEqual(formatRemaining(now.addingTimeInterval(30 * 60), now: now), "30m left")
+        XCTAssertEqual(formatRemaining(now.addingTimeInterval(90 * 60), now: now), "1h 30m left")
+        XCTAssertEqual(formatRemaining(now.addingTimeInterval(-5), now: now), "expired")
+        L10n.set(.ko)
+        XCTAssertEqual(formatRemaining(now.addingTimeInterval(15), now: now), "15초 남음")
+        XCTAssertEqual(formatRemaining(now.addingTimeInterval(60 * 60), now: now), "1시간 남음")
     }
 }
 

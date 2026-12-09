@@ -7,7 +7,10 @@ import SwiftUI
 /// GUI는 팬을 직접 제어하지 않고 설정 파일만 수정한다 — 실제 제어는 root 데몬이 한다.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published private(set) var config: Config = .default
+    /// 설정이 바뀌면 표시 언어도 함께 바꾼다 (SwiftUI는 config 변경으로 다시 그린다)
+    @Published private(set) var config: Config = .default {
+        didSet { L10n.use(config) }
+    }
     @Published private(set) var status: Status?
     @Published private(set) var daemonRunning = false
     @Published private(set) var liveTemp: Double?
@@ -60,7 +63,7 @@ final class AppModel: ObservableObject {
                 configModified = mtime ?? Date()
                 registerHotkeys()
             } catch {
-                lastError = "설정 파일 오류: \(error.localizedDescription)"
+                lastError = L("Config file error: ", "설정 파일 오류: ") + error.localizedDescription
             }
         }
         if let s = StatusStore.load(), StatusStore.isFresh(s, interval: config.intervalSeconds) {
@@ -144,7 +147,8 @@ final class AppModel: ObservableObject {
 
     func installDaemon() {
         guard let cli = bundledCLI else {
-            lastError = "앱 번들에 fanpilot이 없습니다. 터미널에서 ./scripts/install.sh 를 실행하세요."
+            lastError = L("fanpilot is missing from the app bundle. Run ./scripts/install.sh in Terminal.",
+                          "앱 번들에 fanpilot이 없습니다. 터미널에서 ./scripts/install.sh 를 실행하세요.")
             return
         }
         let cmd = "'\(cli)' install --user '\(NSUserName())'"
@@ -152,7 +156,7 @@ final class AppModel: ObservableObject {
         var err: NSDictionary?
         NSAppleScript(source: script)?.executeAndReturnError(&err)
         if let err, (err[NSAppleScript.errorNumber] as? Int) != -128 { // -128 = 사용자가 취소
-            lastError = "데몬 설치 실패: \(err[NSAppleScript.errorMessage] ?? err)"
+            lastError = L("Daemon install failed: ", "데몬 설치 실패: ") + "\(err[NSAppleScript.errorMessage] ?? err)"
         }
         refresh()
     }
@@ -165,7 +169,7 @@ final class AppModel: ObservableObject {
             do {
                 if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             } catch {
-                lastError = "로그인 항목 설정 실패: \(error.localizedDescription)"
+                lastError = L("Failed to update login item: ", "로그인 항목 설정 실패: ") + error.localizedDescription
             }
             objectWillChange.send()
         }

@@ -74,11 +74,14 @@ public struct Config: Codable, Equatable {
     /// 이 온도(°C) 이상이면 어떤 프로필이든 최대 속도. nil이면 비활성(설정 그대로 유지).
     public var emergencyTemp: Double?
     public var profiles: [Profile]
+    /// 표시 언어 (CLI, 메뉴바 앱, 데몬 로그). 기본 영어.
+    public var language: Language
 
     public init(activeProfile: String, override: Override? = nil, intervalSeconds: Double = 2,
-                emergencyTemp: Double? = nil, profiles: [Profile]) {
+                emergencyTemp: Double? = nil, profiles: [Profile], language: Language = .en) {
         self.activeProfile = activeProfile; self.override = override
         self.intervalSeconds = intervalSeconds; self.emergencyTemp = emergencyTemp; self.profiles = profiles
+        self.language = language
     }
 
     public init(from d: Decoder) throws {
@@ -88,6 +91,8 @@ public struct Config: Codable, Equatable {
         intervalSeconds = try c.decodeIfPresent(Double.self, forKey: .intervalSeconds) ?? 2
         emergencyTemp = try c.decodeIfPresent(Double.self, forKey: .emergencyTemp)
         profiles = try c.decode([Profile].self, forKey: .profiles)
+        // 모르는 언어 코드가 들어와도 설정 전체가 깨지지 않도록 영어로 대체
+        language = (try? c.decodeIfPresent(String.self, forKey: .language)).flatMap { Language(code: $0) } ?? .en
     }
 
     public static let `default` = Config(
@@ -119,19 +124,23 @@ public struct Config: Codable, Equatable {
     /// 설정 오류를 사람이 읽을 수 있는 문장으로 반환. 빈 배열이면 정상.
     public func validate() -> [String] {
         var errors: [String] = []
-        if profiles.isEmpty { errors.append("프로필이 하나도 없습니다") }
-        if profile(named: activeProfile) == nil { errors.append("activeProfile '\(activeProfile)' 프로필이 없습니다") }
-        if let o = override, profile(named: o.profile) == nil { errors.append("override 프로필 '\(o.profile)'이 없습니다") }
-        if intervalSeconds < 0.5 { errors.append("intervalSeconds는 0.5 이상이어야 합니다") }
+        if profiles.isEmpty { errors.append(L("There are no profiles", "프로필이 하나도 없습니다")) }
+        if profile(named: activeProfile) == nil {
+            errors.append(L("activeProfile '\(activeProfile)' does not exist", "activeProfile '\(activeProfile)' 프로필이 없습니다"))
+        }
+        if let o = override, profile(named: o.profile) == nil {
+            errors.append(L("override profile '\(o.profile)' does not exist", "override 프로필 '\(o.profile)'이 없습니다"))
+        }
+        if intervalSeconds < 0.5 { errors.append(L("intervalSeconds must be at least 0.5", "intervalSeconds는 0.5 이상이어야 합니다")) }
         var seen = Set<String>()
         for p in profiles {
-            if !seen.insert(p.name.lowercased()).inserted { errors.append("프로필 이름 중복: \(p.name)") }
-            if p.mode == .curve && p.curve.isEmpty { errors.append("'\(p.name)': 커브 점이 없습니다") }
-            if p.mode == .fixed && p.rpm <= 0 { errors.append("'\(p.name)': rpm은 0보다 커야 합니다") }
+            if !seen.insert(p.name.lowercased()).inserted { errors.append(L("Duplicate profile name: \(p.name)", "프로필 이름 중복: \(p.name)")) }
+            if p.mode == .curve && p.curve.isEmpty { errors.append(L("'\(p.name)': curve has no points", "'\(p.name)': 커브 점이 없습니다")) }
+            if p.mode == .fixed && p.rpm <= 0 { errors.append(L("'\(p.name)': rpm must be greater than 0", "'\(p.name)': rpm은 0보다 커야 합니다")) }
             if p.curve.contains(where: { $0.percent < 0 || $0.percent > 100 }) {
-                errors.append("'\(p.name)': percent는 0~100 사이여야 합니다")
+                errors.append(L("'\(p.name)': percent must be between 0 and 100", "'\(p.name)': percent는 0~100 사이여야 합니다"))
             }
-            if let h = p.hotkey, Hotkey(h) == nil { errors.append("'\(p.name)': 단축키 형식 오류 '\(h)'") }
+            if let h = p.hotkey, Hotkey(h) == nil { errors.append(L("'\(p.name)': invalid hotkey '\(h)'", "'\(p.name)': 단축키 형식 오류 '\(h)'")) }
         }
         return errors
     }
@@ -197,8 +206,8 @@ public enum ConfigError: Error, CustomStringConvertible {
     case unknownProfile(String)
     public var description: String {
         switch self {
-        case .invalid(let e): return "설정 오류:\n  - " + e.joined(separator: "\n  - ")
-        case .unknownProfile(let n): return "프로필 '\(n)'이 없습니다"
+        case .invalid(let e): return L("Invalid config:", "설정 오류:") + "\n  - " + e.joined(separator: "\n  - ")
+        case .unknownProfile(let n): return L("No such profile: '\(n)'", "프로필 '\(n)'이 없습니다")
         }
     }
 }

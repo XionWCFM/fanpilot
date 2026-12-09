@@ -68,7 +68,8 @@ public final class Controller {
 
     /// 블로킹 실행. SIGTERM/SIGINT를 받으면 팬을 시스템 제어로 되돌리고 종료한다.
     public func run() -> Never {
-        log("FanPilot 데몬 시작 — 팬 \(fans.count)개, CPU 센서 \(sensor.keys.count)개, 설정 \(configURL.path)")
+        log(L("FanPilot daemon started — \(fans.count) fan(s), \(sensor.keys.count) CPU sensor(s), config \(configURL.path)",
+              "FanPilot 데몬 시작 — 팬 \(fans.count)개, CPU 센서 \(sensor.keys.count)개, 설정 \(configURL.path)"))
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -81,9 +82,9 @@ public final class Controller {
     }
 
     public func shutdown() {
-        if dryRun { log("종료 (dry-run)"); return }
-        log("종료: 팬을 시스템 자동 제어로 되돌립니다")
-        do { try fans.restoreAuto() } catch { log("자동 복구 실패: \(error)") }
+        if dryRun { log(L("Stopped (dry-run)", "종료 (dry-run)")); return }
+        log(L("Stopping: returning fans to macOS automatic control", "종료: 팬을 시스템 자동 제어로 되돌립니다"))
+        do { try fans.restoreAuto() } catch { log(L("Failed to restore automatic control: \(error)", "자동 복구 실패: \(error)")) }
         try? FileManager.default.removeItem(at: StatusStore.url)
     }
 
@@ -111,7 +112,13 @@ public final class Controller {
         let now = Date()
         let profile = config.effectiveProfile(now: now) ?? Profile(name: "auto", mode: .auto)
         var errorText = configError
-        var emergency = false
+        let emergency = config.emergencyTemp.map { e in smoothedTemp.map { $0 >= e } ?? false } ?? false
+
+        // 수동 모드 진입은 M1~M4에서 몇 초 걸린다(Ftst 대기). 그동안 GUI/CLI가 이전 프로필을
+        // 보여주지 않도록, 프로필이 바뀌었으면 팬을 건드리기 전에 상태부터 기록한다.
+        if !dryRun, let last = lastStatus, last.profile != profile.name {
+            writeStatusIfChanged(makeStatus(now: now, profile: profile, emergency: emergency, error: errorText))
+        }
 
         var needsRestore = false
         for id in 0..<fans.count {
@@ -119,7 +126,6 @@ public final class Controller {
             let cmd = Decision.command(profile: profile, temp: smoothedTemp, fan: fan,
                                        emergencyTemp: config.emergencyTemp,
                                        currentlyManual: applied[id].map { $0 != .auto } ?? false)
-            if let e = config.emergencyTemp, let t = smoothedTemp, t >= e { emergency = true }
             switch cmd {
             case .auto:
                 // 직전에 우리가 수동 제어했거나 첫 주기일 때만 되돌린다 (다른 앱과 싸우지 않도록)
@@ -132,17 +138,17 @@ public final class Controller {
                 // 50rpm 미만의 미세한 변화는 무시해 SMC 쓰기를 줄인다
                 if !drifted, let p = previous, abs(p - target) < 50 { continue }
                 if dryRun {
-                    log("[dry-run] 팬\(id) → \(Int(target)) rpm (\(profile.name), \(smoothedTemp.map { String(format: "%.1f°C", $0) } ?? "-"))")
+                    log("[dry-run] " + L("fan", "팬") + "\(id) → \(Int(target)) rpm (\(profile.name), \(tempText))")
                     applied[id] = cmd
                     continue
                 }
                 do {
                     try fans.setRPM(id, target)
                     if previous == nil || lastLoggedProfile != profile.name {
-                        log("팬\(id) → \(Int(target)) rpm (\(profile.name))")
+                        log(L("fan", "팬") + "\(id) → \(Int(target)) rpm (\(profile.name))")
                     }
                 } catch {
-                    errorText = "팬 제어 실패: \(error)"
+                    errorText = L("Fan control failed: \(error)", "팬 제어 실패: \(error)")
                     log(errorText!)
                     continue
                 }
@@ -150,25 +156,30 @@ public final class Controller {
             applied[id] = cmd
         }
         if needsRestore && dryRun {
-            log("[dry-run] 팬 → macOS 자동 (\(profile.name), \(smoothedTemp.map { String(format: "%.1f°C", $0) } ?? "-"))")
+            log("[dry-run] " + L("fans → macOS automatic", "팬 → macOS 자동") + " (\(profile.name), \(tempText))")
         } else if needsRestore {
-            do { try fans.restoreAuto(); log("팬 → macOS 자동 (\(profile.name))") } catch {
-                errorText = "자동 복구 실패: \(error)"
+            do { try fans.restoreAuto(); log(L("fans → macOS automatic", "팬 → macOS 자동") + " (\(profile.name))") } catch {
+                errorText = L("Failed to restore automatic control: \(error)", "자동 복구 실패: \(error)")
                 log(errorText!)
             }
         }
 
-        let overridden = config.override.map { o in
-            (o.until.map { $0 > now } ?? true) && profile.name.caseInsensitiveCompare(o.profile) == .orderedSame
-        } ?? false
-        let status = Status(updatedAt: now, cpuTemp: smoothedTemp.map { ($0 * 10).rounded() / 10 },
-                            profile: profile.name, mode: profile.mode, overridden: overridden,
-                            overrideUntil: overridden ? config.override?.until : nil,
-                            fans: fans.all(), emergency: emergency, error: errorText)
-        if !dryRun { writeStatusIfChanged(status) }
+        if !dryRun { writeStatusIfChanged(makeStatus(now: now, profile: profile, emergency: emergency, error: errorText)) }
         lastLoggedProfile = profile.name
 
         if config.intervalSeconds != oldInterval { schedule() }
+    }
+
+    private var tempText: String { smoothedTemp.map { String(format: "%.1f°C", $0) } ?? "-" }
+
+    private func makeStatus(now: Date, profile: Profile, emergency: Bool, error: String?) -> Status {
+        let overridden = config.override.map { o in
+            (o.until.map { $0 > now } ?? true) && profile.name.caseInsensitiveCompare(o.profile) == .orderedSame
+        } ?? false
+        return Status(updatedAt: now, cpuTemp: smoothedTemp.map { ($0 * 10).rounded() / 10 },
+                      profile: profile.name, mode: profile.mode, overridden: overridden,
+                      overrideUntil: overridden ? config.override?.until : nil,
+                      fans: fans.all(), emergency: emergency, error: error)
     }
 
     private func writeStatusIfChanged(_ s: Status) {
@@ -193,15 +204,17 @@ public final class Controller {
             let c = try JSONDecoder.fanpilot.decode(Config.self, from: data)
             let errors = c.validate()
             if errors.isEmpty {
-                if c != config { log("설정 적용: \(c.effectiveProfile()?.name ?? "-")") }
+                L10n.use(c) // 로그 언어도 설정을 따른다
+                if c != config { log(L("Config applied: ", "설정 적용: ") + (c.effectiveProfile()?.name ?? "-")) }
                 config = c
                 configError = nil
             } else {
                 configError = ConfigError.invalid(errors).description
-                log(configError! + " — 이전 설정 유지")
+                log(configError! + L(" — keeping previous config", " — 이전 설정 유지"))
             }
         } catch {
-            configError = "설정을 읽을 수 없음: \(error.localizedDescription) — 이전 설정 유지"
+            configError = L("Cannot read config: \(error.localizedDescription) — keeping previous config",
+                            "설정을 읽을 수 없음: \(error.localizedDescription) — 이전 설정 유지")
             log(configError!)
         }
     }

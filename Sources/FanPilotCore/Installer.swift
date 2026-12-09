@@ -13,8 +13,8 @@ public enum Installer {
     ///   - source: 설치할 fanpilot 실행 파일
     ///   - user: 설정 파일을 소유할 사용자 (로그인 사용자)
     public static func install(source: String, user: String) throws {
-        guard getuid() == 0 else { throw InstallError("root 권한이 필요합니다 (sudo)") }
-        guard let pw = getpwnam(user) else { throw InstallError("사용자 없음: \(user)") }
+        guard getuid() == 0 else { throw InstallError(L("Root privileges required (sudo)", "root 권한이 필요합니다 (sudo)")) }
+        guard let pw = getpwnam(user) else { throw InstallError(L("No such user: ", "사용자 없음: ") + user) }
         let home = String(cString: pw.pointee.pw_dir)
         let fm = FileManager.default
 
@@ -51,11 +51,11 @@ public enum Installer {
         // 4) (재)시작
         _ = launchctl(["bootout", "system/\(label)"])
         let r = launchctl(["bootstrap", "system", plistPath])
-        guard r == 0 else { throw InstallError("launchctl bootstrap 실패 (\(r))") }
+        guard r == 0 else { throw InstallError(L("launchctl bootstrap failed", "launchctl bootstrap 실패") + " (\(r))") }
     }
 
     public static func uninstall() throws {
-        guard getuid() == 0 else { throw InstallError("root 권한이 필요합니다 (sudo)") }
+        guard getuid() == 0 else { throw InstallError(L("Root privileges required (sudo)", "root 권한이 필요합니다 (sudo)")) }
         _ = launchctl(["bootout", "system/\(label)"])
         try? FileManager.default.removeItem(atPath: plistPath)
         try? FileManager.default.removeItem(atPath: StatusStore.url.path)
