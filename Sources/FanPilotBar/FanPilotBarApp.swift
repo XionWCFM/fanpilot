@@ -1,16 +1,35 @@
 import FanPilotCore
 import SwiftUI
 
+@MainActor
+final class BarLabel: ObservableObject {
+    @Published private(set) var text = "--°"
+    @Published private(set) var active = false
+
+    func set(_ t: String, _ a: Bool) {
+        if text != t { text = t }
+        if active != a { active = a }
+    }
+}
+
+struct BarLabelView: View {
+    @ObservedObject var label: BarLabel
+
+    var body: some View {
+        Image(systemName: label.active ? "fan.fill" : "fan")
+        Text(label.text)
+    }
+}
+
 @main
 struct FanPilotBarApp: App {
-    @StateObject private var model = AppModel()
+    private let model = AppModel()
 
     var body: some Scene {
         MenuBarExtra {
             MenuView().environmentObject(model)
         } label: {
-            Image(systemName: model.liveOverride != nil ? "fan.fill" : "fan")
-            Text(model.menuBarTitle)
+            BarLabelView(label: model.label)
         }
         .menuBarExtraStyle(.window)
 

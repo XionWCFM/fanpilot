@@ -17,6 +17,7 @@ final class AppModel: ObservableObject {
     }
 
     let configURL = ConfigStore.defaultURL()
+    let label = BarLabel()
     private var configMTime: Int?
     private var statusMTime: Int?
     private var statusTime = Date.distantPast
@@ -37,11 +38,6 @@ final class AppModel: ObservableObject {
     var cpuTemp: Double? { daemonRunning ? status?.cpuTemp : liveTemp }
     var fans: [FanInfo] { daemonRunning ? status?.fans ?? [] : liveFans }
     var liveOverride: Override? { config.liveOverride() }
-
-    var menuBarTitle: String {
-        let t = cpuTemp.map { "\(Int($0.rounded()))°" } ?? "--°"
-        return liveOverride.map { "\(t) · \($0.profile)" } ?? t
-    }
 
     private func assign<T: Equatable>(_ path: ReferenceWritableKeyPath<AppModel, T>, _ value: T) {
         if self[keyPath: path] != value { self[keyPath: path] = value }
@@ -66,9 +62,13 @@ final class AppModel: ObservableObject {
             assign(\.status, s)
         }
         assign(\.daemonRunning, Date().timeIntervalSince(statusTime) < max(10, config.intervalSeconds * 5))
-        guard !daemonRunning else { return }
-        assign(\.liveTemp, sensor?.average().map { ($0 * 10).rounded() / 10 })
-        assign(\.liveFans, fanReader?.all() ?? [])
+        if !daemonRunning {
+            assign(\.liveTemp, sensor?.average().map { ($0 * 10).rounded() / 10 })
+            assign(\.liveFans, fanReader?.all() ?? [])
+        }
+        let t = cpuTemp.map { "\(Int($0.rounded()))°" } ?? "--°"
+        let o = liveOverride
+        label.set(o.map { "\(t) · \($0.profile)" } ?? t, o != nil)
     }
 
     func use(_ name: String) {
