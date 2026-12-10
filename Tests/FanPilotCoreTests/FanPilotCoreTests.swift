@@ -5,11 +5,11 @@ final class CurveTests: XCTestCase {
     let pts = [CurvePoint(temp: 60, percent: 50), CurvePoint(temp: 50, percent: 30), CurvePoint(temp: 80, percent: 100)]
 
     func testInterpolation() {
-        XCTAssertEqual(FanCurve.percent(at: 40, pts), 30) // 아래쪽은 첫 점 유지
+        XCTAssertEqual(FanCurve.percent(at: 40, pts), 30)
         XCTAssertEqual(FanCurve.percent(at: 50, pts), 30)
         XCTAssertEqual(FanCurve.percent(at: 55, pts), 40)
         XCTAssertEqual(FanCurve.percent(at: 70, pts), 75)
-        XCTAssertEqual(FanCurve.percent(at: 95, pts), 100) // 위쪽은 마지막 점 유지
+        XCTAssertEqual(FanCurve.percent(at: 95, pts), 100)
         XCTAssertEqual(FanCurve.percent(at: 50, []), 0)
     }
 
@@ -38,11 +38,10 @@ final class DecisionTests: XCTestCase {
         XCTAssertEqual(cmd(curve, 40), .auto)
         XCTAssertEqual(cmd(curve, 70), .rpm(6550))
         XCTAssertEqual(cmd(curve, 60), .rpm(3275))
-        XCTAssertEqual(cmd(curve, nil), .auto) // 센서 실패 → 시스템에 맡김
+        XCTAssertEqual(cmd(curve, nil), .auto)
     }
 
     func testReleaseHysteresis() {
-        // 수동 제어 중이면 49°C에서는 아직 놓지 않고, 47°C 이하에서 놓는다
         XCTAssertEqual(cmd(curve, 49, manual: true), .rpm(2317))
         XCTAssertEqual(cmd(curve, 47, manual: true), .auto)
         XCTAssertEqual(cmd(curve, 49, manual: false), .auto)
@@ -62,7 +61,7 @@ final class ConfigTests: XCTestCase {
         c.override = Override(profile: "meeting")
         XCTAssertEqual(c.effectiveProfile()?.name, "meeting")
         c.override = Override(profile: "meeting", until: Date().addingTimeInterval(-1))
-        XCTAssertEqual(c.effectiveProfile()?.name, "default") // 만료되면 평소 프로필
+        XCTAssertEqual(c.effectiveProfile()?.name, "default")
     }
 
     func testDefaultIsValidAndRoundTrips() throws {
@@ -80,7 +79,7 @@ final class ConfigTests: XCTestCase {
         let c = try JSONDecoder.fanpilot.decode(Config.self, from: Data(json.utf8))
         XCTAssertEqual(c.intervalSeconds, 2)
         XCTAssertNil(c.emergencyTemp)
-        XCTAssertEqual(c.language, .en) // language가 없으면 영어
+        XCTAssertEqual(c.language, .en)
         XCTAssertEqual(c.validate(), [])
     }
 
@@ -92,7 +91,7 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try decode("ko"), .ko)
         XCTAssertEqual(try decode("ko_KR"), .ko)
         XCTAssertEqual(try decode("EN"), .en)
-        XCTAssertEqual(try decode("fr"), .en) // 모르는 언어도 설정을 깨뜨리지 않는다
+        XCTAssertEqual(try decode("fr"), .en)
     }
 
     func testValidation() {
@@ -139,7 +138,7 @@ final class HotkeyTests: XCTestCase {
         XCTAssertEqual(h?.string, "ctrl+opt+cmd+m")
         XCTAssertEqual(h?.symbol, "⌃⌥⌘M")
         XCTAssertNotNil(Hotkey("f13"))
-        XCTAssertNil(Hotkey("m"))          // 수정키 없는 일반 키는 거부
+        XCTAssertNil(Hotkey("m"))
         XCTAssertNil(Hotkey("hyper+m"))
         XCTAssertEqual(Hotkey(keyCode: 46, modifiers: Hotkey.cmd | Hotkey.shift)?.string, "shift+cmd+m")
     }

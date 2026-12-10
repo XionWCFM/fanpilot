@@ -1,7 +1,6 @@
 import FanPilotCore
 import SwiftUI
 
-/// 메뉴바 아이콘을 눌렀을 때 뜨는 패널
 struct MenuView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -18,8 +17,7 @@ struct MenuView: View {
             Divider()
             section(L("Temporary switch (meetings etc.)", "잠시 전환 (회의 등)")) {
                 ForEach(model.config.profiles.filter { $0.name != model.config.activeProfile }) { p in
-                    let on = model.overrideActive && model.config.override?.profile == p.name
-                    row(p, checked: on) { model.toggleOverride(p.name) }
+                    row(p, checked: model.liveOverride?.profile == p.name) { model.toggleOverride(p.name) }
                 }
                 HStack {
                     Text(L("Duration", "유지 시간")).font(.caption).foregroundStyle(.secondary)
@@ -32,11 +30,11 @@ struct MenuView: View {
                     .labelsHidden()
                     .controlSize(.small)
                 }
-                if model.overrideActive {
+                if let o = model.liveOverride {
                     HStack {
                         Button(L("End temporary switch → ", "일시 전환 해제 → ") + model.config.activeProfile) { model.clearOverride() }
                             .controlSize(.small)
-                        Text(formatRemaining(model.config.override?.until)).font(.caption).foregroundStyle(.secondary)
+                        Text(formatRemaining(o.until)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }

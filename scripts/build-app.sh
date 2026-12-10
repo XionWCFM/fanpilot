@@ -1,7 +1,4 @@
 #!/bin/bash
-# 릴리스 빌드 후 dist/FanPilot.app 번들을 만든다.
-#   FanPilot.app/Contents/MacOS/FanPilotBar   메뉴바 앱
-#   FanPilot.app/Contents/Resources/fanpilot  CLI + 데몬
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,7 +35,6 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# 애드혹 서명 (Apple Silicon에서 실행에 필요)
 codesign --force --sign - "$APP/Contents/Resources/fanpilot"
 codesign --force --sign - "$APP"
 echo "==> $APP ($(du -sh "$APP" | cut -f1))"

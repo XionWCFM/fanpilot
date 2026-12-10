@@ -1,7 +1,6 @@
 import FanPilotCore
 import SwiftUI
 
-/// 온도(가로) × 팬 속도%(세로) 그래프. 점을 드래그해서 옮기고, 빈 곳을 클릭하면 점이 추가된다.
 struct CurveEditor: View {
     @Binding var points: [CurvePoint]
     @Binding var selection: Int?
@@ -24,8 +23,6 @@ struct CurveEditor: View {
         }
         .frame(minHeight: 220)
     }
-
-    // MARK: 좌표 변환
 
     private func toPoint(_ p: CurvePoint, _ r: CGRect) -> CGPoint {
         let t = Self.tempRange
@@ -50,8 +47,6 @@ struct CurveEditor: View {
 
     private func dist(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
 
-    // MARK: 제스처
-
     private func dragChanged(_ g: DragGesture.Value, _ r: CGRect) {
         if dragging == nil {
             dragging = hit(g.startLocation, r)
@@ -67,13 +62,10 @@ struct CurveEditor: View {
             points.append(toValue(g.location, r))
             selection = points.count - 1
         }
-        // 정렬 후 선택 인덱스 유지
         let selected = selection.flatMap { $0 < points.count ? points[$0] : nil }
         points.sort { $0.temp < $1.temp }
         selection = selected.flatMap { s in points.firstIndex(of: s) }
     }
-
-    // MARK: 그리기
 
     private func draw(_ ctx: GraphicsContext, _ r: CGRect) {
         let grid = Color.secondary.opacity(0.18)
@@ -116,10 +108,9 @@ struct CurveEditor: View {
         for (i, pt) in points.enumerated() {
             let c = toPoint(pt, r)
             let size: CGFloat = i == selection ? 12 : 9
-            ctx.fill(Path(ellipseIn: CGRect(x: c.x - size / 2, y: c.y - size / 2, width: size, height: size)),
-                     with: .color(i == selection ? .accentColor : .white))
-            ctx.stroke(Path(ellipseIn: CGRect(x: c.x - size / 2, y: c.y - size / 2, width: size, height: size)),
-                       with: .color(.accentColor), lineWidth: 2)
+            let dot = Path(ellipseIn: CGRect(x: c.x - size / 2, y: c.y - size / 2, width: size, height: size))
+            ctx.fill(dot, with: .color(i == selection ? .accentColor : .white))
+            ctx.stroke(dot, with: .color(.accentColor), lineWidth: 2)
         }
     }
 }

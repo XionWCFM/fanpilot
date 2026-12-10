@@ -1,9 +1,6 @@
 import Foundation
 import IOKit
 
-/// AppleSMC 커널 드라이버와 통신하는 최소 래퍼.
-/// 읽기는 일반 사용자 권한으로 가능하고, 쓰기(팬 제어)는 root 권한이 필요하다.
-/// 구조체 레이아웃은 커널의 SMCParamStruct와 정확히 일치해야 한다.
 public enum SMCError: Error, CustomStringConvertible {
     case serviceNotFound
     case openFailed(kern_return_t)
@@ -51,35 +48,12 @@ private struct SMCParam {
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 }
 
-private enum SMCCommand: UInt8 {
-    case readBytes = 5, writeBytes = 6, readIndex = 8, readKeyInfo = 9
-}
+private let readBytes: UInt8 = 5, writeBytes: UInt8 = 6, readIndex: UInt8 = 8, readKeyInfo: UInt8 = 9
 
-/// SMC에서 읽은 원시 값과 해석 결과.
-public struct SMCValue {
-    public let key: String
-    public let type: String
-    public let bytes: [UInt8]
-
-    /// 숫자형 타입을 Double로 해석한다. 모르는 타입이면 nil.
-    public var number: Double? {
-        let b = bytes
-        func u16() -> Double { Double(UInt16(b[0]) << 8 | UInt16(b[1])) }
-        func s16() -> Double { Double(Int16(bitPattern: UInt16(b[0]) << 8 | UInt16(b[1]))) }
-        switch type {
-        case "ui8 ": return Double(b[0])
-        case "ui16": return u16()
-        case "ui32": return Double(UInt32(b[0]) << 24 | UInt32(b[1]) << 16 | UInt32(b[2]) << 8 | UInt32(b[3]))
-        case "flt ": return b.count >= 4 ? Double(b.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }) : nil
-        case "fpe2": return u16() / 4
-        case "sp78": return s16() / 256
-        case "sp87": return s16() / 128
-        case "sp96": return s16() / 64
-        case "spb4": return s16() / 16
-        case "spf0": return s16()
-        default: return nil
-        }
-    }
+private enum DataType {
+    static let ui8 = SMC.fourCC("ui8 "), ui16 = SMC.fourCC("ui16"), ui32 = SMC.fourCC("ui32"), flt = SMC.fourCC("flt ")
+    static let fpe2 = SMC.fourCC("fpe2"), sp78 = SMC.fourCC("sp78"), sp87 = SMC.fourCC("sp87"), sp96 = SMC.fourCC("sp96")
+    static let spb4 = SMC.fourCC("spb4"), spf0 = SMC.fourCC("spf0")
 }
 
 public final class SMC {
@@ -96,98 +70,89 @@ public final class SMC {
 
     deinit { IOServiceClose(connection) }
 
-    // MARK: 읽기
+    public func has(_ key: String) -> Bool { (try? keyInfo(Self.fourCC(key), key)) != nil }
 
-    public func read(_ key: String) throws -> SMCValue {
+    public func number(_ key: String) -> Double? {
         let code = Self.fourCC(key)
-        let info = try keyInfo(code, key)
+        guard let info = try? keyInfo(code, key) else { return nil }
         var input = SMCParam()
         input.key = code
         input.keyInfo.dataSize = info.dataSize
-        input.data8 = SMCCommand.readBytes.rawValue
-        let output = try call(&input, key)
-        let size = min(Int(info.dataSize), 32)
-        let all = withUnsafeBytes(of: output.bytes) { Array($0) }
-        return SMCValue(key: key, type: Self.string(info.dataType), bytes: Array(all.prefix(size)))
+        input.data8 = readBytes
+        guard let out = try? call(&input, key) else { return nil }
+        let b = out.bytes
+        let u16 = UInt16(b.0) << 8 | UInt16(b.1)
+        let s16 = Double(Int16(bitPattern: u16))
+        switch info.dataType {
+        case DataType.ui8: return Double(b.0)
+        case DataType.ui16: return Double(u16)
+        case DataType.ui32: return Double(UInt32(b.0) << 24 | UInt32(b.1) << 16 | UInt32(b.2) << 8 | UInt32(b.3))
+        case DataType.flt: return Double(withUnsafeBytes(of: b) { $0.loadUnaligned(as: Float.self) })
+        case DataType.fpe2: return Double(u16) / 4
+        case DataType.sp78: return s16 / 256
+        case DataType.sp87: return s16 / 128
+        case DataType.sp96: return s16 / 64
+        case DataType.spb4: return s16 / 16
+        case DataType.spf0: return s16
+        default: return nil
+        }
     }
-
-    /// 키가 없거나 해석 불가하면 nil.
-    public func number(_ key: String) -> Double? {
-        (try? read(key))?.number
-    }
-
-    // MARK: 쓰기 (root 필요)
 
     public func write(_ key: String, bytes: [UInt8]) throws {
         let code = Self.fourCC(key)
-        let info = try keyInfo(code, key)
         var input = SMCParam()
         input.key = code
-        input.keyInfo.dataSize = info.dataSize
-        input.data8 = SMCCommand.writeBytes.rawValue
-        var padded = bytes + Array(repeating: 0, count: max(0, 32 - bytes.count))
-        padded = Array(padded.prefix(32))
-        withUnsafeMutableBytes(of: &input.bytes) { $0.copyBytes(from: padded) }
+        input.keyInfo.dataSize = try keyInfo(code, key).dataSize
+        input.data8 = writeBytes
+        withUnsafeMutableBytes(of: &input.bytes) { $0.copyBytes(from: bytes.prefix(32)) }
         _ = try call(&input, key)
     }
 
-    /// 키의 타입에 맞춰 숫자를 기록한다 (flt / fpe2 / ui8).
     public func write(_ key: String, number: Double) throws {
-        let type = try read(key).type
+        let type = try keyInfo(Self.fourCC(key), key).dataType
         switch type {
-        case "flt ": try write(key, bytes: withUnsafeBytes(of: Float(number)) { Array($0) })
-        case "fpe2":
+        case DataType.flt: try write(key, bytes: withUnsafeBytes(of: Float(number)) { Array($0) })
+        case DataType.fpe2:
             let v = UInt16(max(0, min(16383, number)) * 4)
             try write(key, bytes: [UInt8(v >> 8), UInt8(v & 0xff)])
-        case "ui8 ": try write(key, bytes: [UInt8(max(0, min(255, number)))])
-        default: throw SMCError.unsupportedType(key, type)
+        case DataType.ui8: try write(key, bytes: [UInt8(max(0, min(255, number)))])
+        default: throw SMCError.unsupportedType(key, Self.string(type))
         }
     }
-
-    // MARK: 키 열거 (센서 탐색용)
 
     public func allKeys() -> [String] {
-        guard let count = number("#KEY") else { return [] }
-        var keys: [String] = []
-        keys.reserveCapacity(Int(count))
-        for i in 0..<Int(count) {
+        (0..<Int(number("#KEY") ?? 0)).compactMap { i in
             var input = SMCParam()
-            input.data8 = SMCCommand.readIndex.rawValue
+            input.data8 = readIndex
             input.data32 = UInt32(i)
-            if let out = try? call(&input, "#\(i)") { keys.append(Self.string(out.key)) }
+            return (try? call(&input, "#\(i)")).map { Self.string($0.key) }
         }
-        return keys
     }
-
-    // MARK: 내부
 
     private func keyInfo(_ code: UInt32, _ key: String) throws -> SMCParam.KeyInfo {
         if let cached = infoCache[code] { return cached }
         var input = SMCParam()
         input.key = code
-        input.data8 = SMCCommand.readKeyInfo.rawValue
+        input.data8 = readKeyInfo
         let out = try call(&input, key)
         guard out.keyInfo.dataSize > 0 else { throw SMCError.keyNotFound(key) }
         infoCache[code] = out.keyInfo
         return out.keyInfo
     }
 
-    private func call(_ input: inout SMCParam, _ key: String) throws -> SMCParam {
+    private func call(_ input: inout SMCParam, _ key: @autoclosure () -> String) throws -> SMCParam {
         var output = SMCParam()
         var outSize = MemoryLayout<SMCParam>.stride
         let r = IOConnectCallStructMethod(connection, 2, &input, MemoryLayout<SMCParam>.stride, &output, &outSize)
-        guard r == kIOReturnSuccess else { throw SMCError.callFailed(key, r) }
-        if output.result == 0x84 { throw SMCError.keyNotFound(key) }
-        guard output.result == 0 else { throw SMCError.smcRejected(key, output.result) }
+        guard r == kIOReturnSuccess else { throw SMCError.callFailed(key(), r) }
+        if output.result == 0x84 { throw SMCError.keyNotFound(key()) }
+        guard output.result == 0 else { throw SMCError.smcRejected(key(), output.result) }
         return output
     }
 
-    static func fourCC(_ s: String) -> UInt32 {
-        s.utf8.prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
-    }
+    static func fourCC(_ s: String) -> UInt32 { s.utf8.prefix(4).reduce(0) { $0 << 8 | UInt32($1) } }
 
     static func string(_ code: UInt32) -> String {
-        let chars = [24, 16, 8, 0].map { Character(UnicodeScalar(UInt8((code >> UInt32($0)) & 0xff))) }
-        return String(chars)
+        String(decoding: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }, as: UTF8.self)
     }
 }

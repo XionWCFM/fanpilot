@@ -80,28 +80,18 @@ FanPilot — CPU 평균 온도 기반 맥북 팬 제어
 명령 하나만 다른 언어로 보려면 FANPILOT_LANG=en 처럼 지정하세요.
 """
 
-// MARK: - 유틸
-
 struct CLIError: Error, CustomStringConvertible {
     let description: String
     init(_ d: String) { description = d }
 }
 
-/// sudo로 실행돼도 실제 사용자의 설정 파일을 가리키도록 한다.
-func userHome() -> String {
-    if getuid() == 0, let u = ProcessInfo.processInfo.environment["SUDO_USER"], let pw = getpwnam(u) {
-        return String(cString: pw.pointee.pw_dir)
-    }
-    return NSHomeDirectory()
-}
-
+let sudoUser = getuid() == 0 ? ProcessInfo.processInfo.environment["SUDO_USER"].flatMap { getpwnam($0)?.pointee } : nil
 var args = Array(CommandLine.arguments.dropFirst())
 
 func takeOption(_ name: String) -> String? {
     guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
-    let v = args[i + 1]
-    args.removeSubrange(i...(i + 1))
-    return v
+    defer { args.removeSubrange(i...(i + 1)) }
+    return args[i + 1]
 }
 
 func takeFlag(_ name: String) -> Bool {
@@ -114,35 +104,28 @@ let forOption = takeOption("--for")
 let userOption = takeOption("--user")
 let jsonFlag = takeFlag("--json")
 let dryRunFlag = takeFlag("--dry-run")
-let configURL = takeOption("--config").map { URL(fileURLWithPath: $0) }
-    ?? ProcessInfo.processInfo.environment["FANPILOT_CONFIG"].map { URL(fileURLWithPath: $0) }
-    ?? ConfigStore.defaultURL(home: userHome())
+let configURL = URL(fileURLWithPath: takeOption("--config") ?? ProcessInfo.processInfo.environment["FANPILOT_CONFIG"]
+    ?? ConfigStore.defaultURL(home: sudoUser.map { String(cString: $0.pw_dir) } ?? NSHomeDirectory()).path)
+let savedConfig = try? ConfigStore.read(configURL)
+L10n.use(savedConfig)
 
-// 표시 언어는 설정 파일을 따른다. 파일이 없으면 만들지 않고 영어로 동작한다.
-L10n.use((try? Data(contentsOf: configURL)).flatMap { try? JSONDecoder.fanpilot.decode(Config.self, from: $0) })
+func loadConfig() throws -> Config { try savedConfig ?? ConfigStore.load(configURL) }
 
 func update(_ change: (inout Config) throws -> Void) throws {
     try ConfigStore.update(configURL, change)
-    // sudo로 수정했을 때 파일 소유자를 원래 사용자로 유지
-    if getuid() == 0, let u = ProcessInfo.processInfo.environment["SUDO_USER"], let pw = getpwnam(u) {
-        chown(configURL.path, pw.pointee.pw_uid, pw.pointee.pw_gid)
-        chown(configURL.deletingLastPathComponent().path, pw.pointee.pw_uid, pw.pointee.pw_gid)
-    }
+    guard let pw = sudoUser else { return }
+    chown(configURL.path, pw.pw_uid, pw.pw_gid)
+    chown(configURL.deletingLastPathComponent().path, pw.pw_uid, pw.pw_gid)
 }
 
-/// "30m", "1h", "1h30m", "90s", "45" (분)
 func parseDuration(_ s: String) throws -> TimeInterval {
     if let minutes = Double(s) { return minutes * 60 }
+    let units: [Character: Double] = ["h": 3600, "m": 60, "s": 1]
     var total: TimeInterval = 0, number = ""
     for ch in s.lowercased() {
         if ch.isNumber || ch == "." { number.append(ch); continue }
-        guard let n = Double(number) else { throw durationError(s) }
-        switch ch {
-        case "h": total += n * 3600
-        case "m": total += n * 60
-        case "s": total += n
-        default: throw durationError(s)
-        }
+        guard let n = Double(number), let unit = units[ch] else { throw durationError(s) }
+        total += n * unit
         number = ""
     }
     guard number.isEmpty, total > 0 else { throw durationError(s) }
@@ -153,70 +136,91 @@ func durationError(_ s: String) -> CLIError {
     CLIError(L("Invalid duration: \(s) (e.g. 30m, 1h, 1h30m, 90s)", "기간 형식 오류: \(s) (예: 30m, 1h, 1h30m, 90s)"))
 }
 
+func usageError(_ en: String, _ ko: String) -> CLIError {
+    CLIError(L("Usage: fanpilot ", "사용법: fanpilot ") + L(en, ko))
+}
+
 func requireProfile(_ c: Config, _ name: String) throws -> Profile {
     guard let p = c.profile(named: name) else { throw ConfigError.unknownProfile(name) }
     return p
 }
 
 func describe(_ p: Profile) -> String {
-    let hk = p.hotkey.flatMap { Hotkey($0) }.map { "  [\($0.symbol)]" } ?? ""
+    let hk = p.hotkey.flatMap(Hotkey.init).map { "  [\($0.symbol)]" } ?? ""
     switch p.mode {
     case .auto: return L("macOS automatic", "macOS 자동") + hk
     case .fixed:
         return (p.rpm >= Profile.maxRPMSentinel ? L("fixed at max speed", "고정 최대 속도")
                                                 : L("fixed \(Int(p.rpm)) rpm", "고정 \(Int(p.rpm)) rpm")) + hk
     case .curve:
-        let pts = p.curve.sorted { $0.temp < $1.temp }.map { "\(Int($0.temp))°→\(Int($0.percent))%" }
-        return L("curve ", "커브 ") + pts.joined(separator: " ") + hk
+        return L("curve ", "커브 ") + p.curve.sorted { $0.temp < $1.temp }.map { "\(Int($0.temp))°→\(Int($0.percent))%" }.joined(separator: " ") + hk
     }
 }
 
-var autoText: String { L("auto", "자동") }
-var manualText: String { L("manual", "수동") }
+func celsius(_ t: Double?) -> String { t.map { String(format: "%.1f°C", $0) } ?? "-" }
 
-// MARK: - 명령
+func printJSON<T: Encodable>(_ value: T) throws { print(String(decoding: try JSONEncoder.fanpilot.encode(value), as: UTF8.self)) }
 
-func status(json: Bool) throws {
-    let config = try ConfigStore.load(configURL)
-    if let s = StatusStore.load(), StatusStore.isFresh(s, interval: config.intervalSeconds) {
-        if json {
-            print(String(data: try JSONEncoder.fanpilot.encode(s), encoding: .utf8)!)
-            return
-        }
-        print(L("CPU avg   ", "CPU 평균  ") + (s.cpuTemp.map { String(format: "%.1f°C", $0) } ?? "-"))
-        var line = L("Profile   ", "프로필    ") + "\(s.profile) — \(config.profile(named: s.profile).map(describe) ?? s.mode.rawValue)"
-        if s.overridden { line += L("  (temporary, ", "  (일시 전환, ") + formatRemaining(s.overrideUntil) + ")" }
-        print(line)
-        for f in s.fans {
-            print(L("Fan ", "팬 ") + "\(f.id)      \(Int(f.rpm)) rpm  ("
-                  + L("target \(Int(f.targetRPM)), range ", "목표 \(Int(f.targetRPM)), 범위 ")
-                  + "\(Int(f.minRPM))~\(Int(f.maxRPM)), \(f.manual ? manualText : autoText))")
-        }
-        if s.emergency { print("⚠️  " + L("Emergency temperature exceeded — full speed", "비상 온도 초과 — 최대 속도")) }
-        if let e = s.error { print("⚠️  \(e)") }
-        print(L("Daemon    running", "데몬      실행 중"))
-        return
+func status() throws {
+    let config = try loadConfig()
+    let live = StatusStore.load().flatMap { $0.isFresh(interval: config.intervalSeconds) ? $0 : nil }
+    func direct() throws -> Status {
+        let smc = try SMC()
+        return Status(updatedAt: Date(), cpuTemp: CPUTemperature(smc: smc).average(), profile: "-", mode: .auto,
+                      overridden: false, overrideUntil: nil, fans: Fans(smc: smc).all(), error: "daemon not running")
     }
-    // 데몬이 없으면 직접 읽기만 한다
-    let smc = try SMC()
-    let temp = CPUTemperature(smc: smc).average()
-    let fans = Fans(smc: smc).all()
-    if json {
-        let s = Status(updatedAt: Date(), cpuTemp: temp, profile: "-", mode: .auto, overridden: false,
-                       overrideUntil: nil, fans: fans, error: "daemon not running")
-        print(String(data: try JSONEncoder.fanpilot.encode(s), encoding: .utf8)!)
-        return
+    let s = try live ?? direct()
+    if jsonFlag { return try printJSON(s) }
+    print(L("CPU avg   ", "CPU 평균  ") + celsius(s.cpuTemp))
+    if live != nil {
+        print(L("Profile   ", "프로필    ") + "\(s.profile) — \(config.profile(named: s.profile).map(describe) ?? s.mode.rawValue)"
+              + (s.overridden ? L("  (temporary, ", "  (일시 전환, ") + formatRemaining(s.overrideUntil) + ")" : ""))
     }
-    print(L("CPU avg   ", "CPU 평균  ") + (temp.map { String(format: "%.1f°C", $0) } ?? "-"))
-    for f in fans {
-        print(L("Fan ", "팬 ") + "\(f.id)      \(Int(f.rpm)) rpm  (" + L("range ", "범위 ")
-              + "\(Int(f.minRPM))~\(Int(f.maxRPM)), \(f.manual ? manualText : autoText))")
+    for f in s.fans {
+        let target = live == nil ? "" : L("target \(Int(f.targetRPM)), ", "목표 \(Int(f.targetRPM)), ")
+        print(L("Fan ", "팬 ") + "\(f.id)      \(Int(f.rpm)) rpm  (\(target)" + L("range ", "범위 ")
+              + "\(Int(f.minRPM))~\(Int(f.maxRPM)), \(f.manual ? L("manual", "수동") : L("auto", "자동")))")
     }
-    print(L("Daemon    not running — install: ./scripts/install.sh", "데몬      실행 중 아님 — 설치: ./scripts/install.sh"))
+    guard live != nil else {
+        return print(L("Daemon    not running — install: ./scripts/install.sh", "데몬      실행 중 아님 — 설치: ./scripts/install.sh"))
+    }
+    if s.emergency { print("⚠️  " + L("Emergency temperature exceeded — full speed", "비상 온도 초과 — 최대 속도")) }
+    if let e = s.error { print("⚠️  \(e)") }
+    print(L("Daemon    running", "데몬      실행 중"))
+}
+
+func upsert(_ c: inout Config, _ p: Profile) {
+    guard let i = c.profiles.firstIndex(where: { $0.name.caseInsensitiveCompare(p.name) == .orderedSame }) else {
+        return c.profiles.append(p)
+    }
+    var merged = p
+    merged.name = c.profiles[i].name
+    merged.hotkey = c.profiles[i].hotkey
+    if p.mode != .curve { merged.curve = c.profiles[i].curve }
+    if p.mode != .fixed { merged.rpm = c.profiles[i].rpm }
+    c.profiles[i] = merged
+}
+
+func save(_ p: Profile) throws {
+    try update { upsert(&$0, p) }
+    print("\(p.name): \(describe(p))")
+}
+
+func conflictingFanApps() -> [String] {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/ps")
+    p.arguments = ["-axo", "comm"]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    guard (try? p.run()) != nil else { return [] }
+    let running = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
+    p.waitUntilExit()
+    return ["Macs Fan Control", "macsfancontrol.smcwrite", "fan-control", "TG Pro", "Stats"]
+        .filter { name in running.contains { $0.hasSuffix(name) } }
 }
 
 func run() throws {
-    guard let cmd = args.first else { print(usage); return }
+    guard let cmd = args.first else { return print(usage) }
     let rest = Array(args.dropFirst())
 
     switch cmd {
@@ -224,38 +228,33 @@ func run() throws {
         print(usage)
 
     case "status":
-        try status(json: jsonFlag)
+        try status()
 
     case "sensors":
-        let smc = try SMC()
-        let sensor = CPUTemperature(smc: smc)
-        for r in sensor.readings() { print("\(r.key)  \(String(format: "%.1f°C", r.celsius))") }
-        print(L("Average  ", "평균  ") + (sensor.average().map { String(format: "%.1f°C", $0) } ?? "-")
-              + L("  (\(sensor.keys.count) sensors)", "  (\(sensor.keys.count)개)"))
+        let sensor = CPUTemperature(smc: try SMC())
+        for r in sensor.readings() { print("\(r.key)  \(celsius(r.celsius))") }
+        print(L("Average  ", "평균  ") + celsius(sensor.average()) + L("  (\(sensor.keys.count) sensors)", "  (\(sensor.keys.count)개)"))
 
     case "profiles":
-        let c = try ConfigStore.load(configURL)
+        let c = try loadConfig()
         let effective = c.effectiveProfile()?.name
         for p in c.profiles {
-            var mark = "  "
-            if p.name == c.activeProfile { mark = "● " }
-            if p.name == effective && p.name != c.activeProfile { mark = "▶ " }
+            let mark = p.name == c.activeProfile ? "● " : p.name == effective ? "▶ " : "  "
             print("\(mark)\(p.name.padding(toLength: 12, withPad: " ", startingAt: 0)) \(describe(p))")
         }
-        if let o = c.override, effective?.caseInsensitiveCompare(o.profile) == .orderedSame {
+        if let o = c.liveOverride() {
             print(L("\n▶ Temporarily using: \(o.profile) (\(formatRemaining(o.until))) — everyday: \(c.activeProfile)",
                     "\n▶ 일시 전환 중: \(o.profile) (\(formatRemaining(o.until))) — 평소: \(c.activeProfile)"))
         }
 
     case "preview":
-        let c = try ConfigStore.load(configURL)
+        let c = try loadConfig()
         let p = try rest.first.map { try requireProfile(c, $0) } ?? c.effectiveProfile()!
         guard let fan = Fans(smc: try SMC()).all().first else { throw CLIError(L("This Mac has no fans", "팬이 없는 기기입니다")) }
         print("\(p.name) — \(describe(p))   (" + L("fan range ", "팬 범위 ") + "\(Int(fan.minRPM))~\(Int(fan.maxRPM)) rpm)")
         for t in stride(from: 40.0, through: 100, by: 5) {
-            let cmd = Decision.command(profile: p, temp: t, fan: fan, emergencyTemp: c.emergencyTemp, currentlyManual: false)
             let text: String
-            switch cmd {
+            switch Decision.command(profile: p, temp: t, fan: fan, emergencyTemp: c.emergencyTemp, currentlyManual: false) {
             case .auto: text = L("macOS automatic", "macOS 자동")
             case .rpm(let r): text = "\(Int(r)) rpm  " + String(repeating: "█", count: Int(r / fan.maxRPM * 30))
             }
@@ -272,32 +271,28 @@ func run() throws {
 
     case "override", "toggle":
         guard let name = rest.first else { throw usageError("\(cmd) <profile> [--for 30m]", "\(cmd) <프로필> [--for 30m]") }
+        var until: Date?
+        var on = false
         if name == "off" || name == "none" {
             try update { $0.override = nil }
-            print(L("Temporary switch ended", "일시 전환 해제"))
-            return
-        }
-        let until = try forOption.map { Date().addingTimeInterval(try parseDuration($0)) }
-        var turnedOn = true
-        try update { c in
-            let p = try requireProfile(c, name)
-            if cmd == "toggle", let o = c.override, o.profile.caseInsensitiveCompare(p.name) == .orderedSame,
-               o.until.map({ $0 > Date() }) ?? true {
-                c.override = nil
-                turnedOn = false
-            } else {
-                c.override = Override(profile: p.name, until: until)
+        } else {
+            until = try forOption.map { Date().addingTimeInterval(try parseDuration($0)) }
+            try update { c in
+                let p = try requireProfile(c, name)
+                if cmd == "toggle" { on = c.toggleOverride(p.name, until: until) } else {
+                    c.override = Override(profile: p.name, until: until)
+                    on = true
+                }
             }
         }
-        print(turnedOn ? L("Temporarily switched → ", "일시 전환 → ") + "\(name) (\(formatRemaining(until)))"
-                       : L("Temporary switch ended", "일시 전환 해제"))
+        print(on ? L("Temporarily switched → ", "일시 전환 → ") + "\(name) (\(formatRemaining(until)))"
+                 : L("Temporary switch ended", "일시 전환 해제"))
 
     case "fixed":
         guard rest.count == 2, let rpm = rest[1] == "max" ? Profile.maxRPMSentinel : Double(rest[1]) else {
             throw usageError("fixed <profile> <rpm|max>", "fixed <프로필> <rpm|max>")
         }
-        try update { c in upsert(&c, Profile(name: rest[0], mode: .fixed, rpm: rpm)) }
-        print("\(rest[0]): \(describe(Profile(name: rest[0], mode: .fixed, rpm: rpm)))")
+        try save(Profile(name: rest[0], mode: .fixed, rpm: rpm))
 
     case "curve":
         guard rest.count >= 2 else { throw usageError("curve <profile> 50:30 60:50 80:100", "curve <프로필> 50:30 60:50 80:100") }
@@ -308,34 +303,27 @@ func run() throws {
             }
             return CurvePoint(temp: t, percent: p)
         }
-        try update { c in upsert(&c, Profile(name: rest[0], mode: .curve, curve: points)) }
-        print("\(rest[0]): \(describe(Profile(name: rest[0], mode: .curve, curve: points)))")
+        try save(Profile(name: rest[0], mode: .curve, curve: points))
 
     case "auto":
         guard let name = rest.first else { throw usageError("auto <profile>", "auto <프로필>") }
-        try update { c in upsert(&c, Profile(name: name, mode: .auto)) }
-        print("\(name): " + L("macOS automatic", "macOS 자동"))
+        try save(Profile(name: name, mode: .auto))
 
     case "hotkey":
         guard rest.count == 2 else { throw usageError("hotkey <profile> <ctrl+opt+cmd+m|none>", "hotkey <프로필> <ctrl+opt+cmd+m|none>") }
-        let key: String?
-        if rest[1] == "none" { key = nil } else {
-            guard let h = Hotkey(rest[1]) else {
-                throw CLIError(L("Invalid hotkey: \(rest[1]) — e.g. ctrl+opt+cmd+m, cmd+shift+f12 (a modifier is required, except for F-keys)",
-                                 "단축키 형식 오류: \(rest[1]) — 예: ctrl+opt+cmd+m, cmd+shift+f12 (수정키 필수, F키 예외)"))
-            }
-            key = h.string
+        let hotkey = Hotkey(rest[1])
+        guard rest[1] == "none" || hotkey != nil else {
+            throw CLIError(L("Invalid hotkey: \(rest[1]) — e.g. ctrl+opt+cmd+m, cmd+shift+f12 (a modifier is required, except for F-keys)",
+                             "단축키 형식 오류: \(rest[1]) — 예: ctrl+opt+cmd+m, cmd+shift+f12 (수정키 필수, F키 예외)"))
         }
         try update { c in
-            guard let i = c.profiles.firstIndex(where: { $0.name.caseInsensitiveCompare(rest[0]) == .orderedSame }) else {
-                throw ConfigError.unknownProfile(rest[0])
-            }
-            if let key, let other = c.profiles.first(where: { $0.hotkey.flatMap(Hotkey.init) == Hotkey(key) && $0.name != c.profiles[i].name }) {
+            let name = try requireProfile(c, rest[0]).name
+            if let hotkey, let other = c.profiles.first(where: { $0.name != name && $0.hotkey.flatMap(Hotkey.init) == hotkey }) {
                 throw CLIError(L("That hotkey is already used by '\(other.name)'", "이미 '\(other.name)'에 지정된 단축키입니다"))
             }
-            c.profiles[i].hotkey = key
+            c.profiles[c.profiles.firstIndex { $0.name == name }!].hotkey = hotkey?.string
         }
-        let symbol = key.flatMap(Hotkey.init)?.symbol ?? L("none", "없음")
+        let symbol = hotkey?.symbol ?? L("none", "없음")
         print(L("\(rest[0]) hotkey: \(symbol) (works while the menu bar app is running)",
                 "\(rest[0]) 단축키: \(symbol) (메뉴바 앱이 실행 중이어야 동작)"))
 
@@ -354,8 +342,8 @@ func run() throws {
 
     case "emergency":
         guard let v = rest.first else { throw usageError("emergency <temp|off>", "emergency <온도|off>") }
-        let temp: Double? = v == "off" ? nil : Double(v)
-        if v != "off" && temp == nil { throw CLIError(L("Expected a number or off", "숫자 또는 off")) }
+        let temp = Double(v)
+        guard v == "off" || temp != nil else { throw CLIError(L("Expected a number or off", "숫자 또는 off")) }
         try update { $0.emergencyTemp = temp }
         print(L("Emergency temperature: ", "비상 온도: ")
               + (temp.map { L("full speed at \(Int($0))°C and above", "\(Int($0))°C 이상이면 최대 속도") } ?? L("off", "끔")))
@@ -363,8 +351,7 @@ func run() throws {
     case "language", "lang":
         guard let code = rest.first else {
             print(L("Language: ", "언어: ") + "\(L10n.language.rawValue) (\(L10n.language.displayName))")
-            print(Language.allCases.map { "  \($0.rawValue)  \($0.displayName)" }.joined(separator: "\n"))
-            return
+            return print(Language.allCases.map { "  \($0.rawValue)  \($0.displayName)" }.joined(separator: "\n"))
         }
         guard let lang = Language(code: code) else {
             throw CLIError(L("Unsupported language: \(code) (en, ko)", "지원하지 않는 언어: \(code) (en, ko)"))
@@ -374,12 +361,9 @@ func run() throws {
         print(L("Language → English", "언어 → 한국어"))
 
     case "config":
-        if rest.first == "show" {
-            _ = try ConfigStore.load(configURL)
-            print(try String(contentsOf: configURL, encoding: .utf8))
-        } else {
-            print(configURL.path)
-        }
+        guard rest.first == "show" else { return print(configURL.path) }
+        _ = try loadConfig()
+        print(try String(contentsOf: configURL, encoding: .utf8))
 
     case "daemon":
         guard getuid() == 0 || dryRunFlag else {
@@ -387,12 +371,9 @@ func run() throws {
                              "daemon은 root 권한이 필요합니다 (sudo fanpilot daemon, 또는 --dry-run)"))
         }
         if !FileManager.default.fileExists(atPath: configURL.path) { try update { _ in } }
-        let controller = try Controller(configURL: configURL, dryRun: dryRunFlag) { msg in
-            let ts = ISO8601DateFormatter().string(from: Date())
-            print("[\(ts)] \(msg)")
-            fflush(stdout)
-        }
-        controller.run()
+        let stamp = ISO8601DateFormatter()
+        setvbuf(stdout, nil, _IOLBF, 0)
+        try Controller(configURL: configURL, dryRun: dryRunFlag) { print("[\(stamp.string(from: Date()))] \($0)") }.run()
 
     case "install":
         guard let user = userOption ?? ProcessInfo.processInfo.environment["SUDO_USER"] else {
@@ -425,41 +406,9 @@ func run() throws {
     }
 }
 
-func usageError(_ en: String, _ ko: String) -> CLIError {
-    CLIError(L("Usage: fanpilot ", "사용법: fanpilot ") + L(en, ko))
-}
-
-/// 팬을 동시에 제어할 수 있는 알려진 프로그램
-func conflictingFanApps() -> [String] {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/bin/ps")
-    p.arguments = ["-axo", "comm"]
-    let pipe = Pipe()
-    p.standardOutput = pipe
-    guard (try? p.run()) != nil else { return [] }
-    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    p.waitUntilExit()
-    let known = ["Macs Fan Control", "macsfancontrol.smcwrite", "fan-control", "TG Pro", "Stats"]
-    return known.filter { name in out.split(separator: "\n").contains { $0.hasSuffix(name) } }
-}
-
-func upsert(_ c: inout Config, _ p: Profile) {
-    if let i = c.profiles.firstIndex(where: { $0.name.caseInsensitiveCompare(p.name) == .orderedSame }) {
-        var merged = p
-        merged.name = c.profiles[i].name
-        merged.hotkey = c.profiles[i].hotkey
-        // 모드를 바꿔도 다른 모드의 값은 보존 (GUI에서 다시 전환할 때 유용)
-        if p.mode != .curve { merged.curve = c.profiles[i].curve }
-        if p.mode != .fixed { merged.rpm = c.profiles[i].rpm }
-        c.profiles[i] = merged
-    } else {
-        c.profiles.append(p)
-    }
-}
-
 do {
     try run()
 } catch {
-    FileHandle.standardError.write((L("Error: ", "오류: ") + "\(error)\n").data(using: .utf8)!)
+    FileHandle.standardError.write(Data((L("Error: ", "오류: ") + "\(error)\n").utf8))
     exit(1)
 }

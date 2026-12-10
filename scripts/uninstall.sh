@@ -1,5 +1,4 @@
 #!/bin/bash
-# 데몬 제거(팬을 macOS 자동 제어로 복구) + 앱 삭제. 설정 파일은 남긴다.
 set -euo pipefail
 pkill -x FanPilotBar 2>/dev/null || true
 if [[ -x /usr/local/bin/fanpilot ]]; then

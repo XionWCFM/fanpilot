@@ -1,5 +1,4 @@
 #!/bin/bash
-# 빌드 → /Applications/FanPilot.app 설치 → root 데몬 등록 → 메뉴바 앱 실행
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

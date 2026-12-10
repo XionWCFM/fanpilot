@@ -1,7 +1,6 @@
 import FanPilotCore
 import SwiftUI
 
-/// 프로필 편집 창. 수정 내용은 "저장"을 눌러야 설정 파일에 기록된다.
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var draft: Config = .default
@@ -68,7 +67,6 @@ struct SettingsView: View {
             selected = draft.activeProfile
         }
         .onChange(of: model.config) { newValue in
-            // 저장하지 않은 편집이 없을 때만 외부(CLI/단축키) 변경을 반영
             if !dirty || draft.profiles == newValue.profiles {
                 draft.override = newValue.override; draft.activeProfile = newValue.activeProfile; draft.language = newValue.language
             }
@@ -86,10 +84,7 @@ struct SettingsView: View {
             }
             Spacer()
             Button(L("Revert", "되돌리기")) { draft = model.config; errors = [] }.disabled(!dirty)
-            Button(L("Save", "저장")) {
-                // 이름을 바꿨다면 선택 유지
-                errors = model.save(draft)
-            }
+            Button(L("Save", "저장")) { errors = model.save(draft) }
             .keyboardShortcut("s")
             .buttonStyle(.borderedProminent)
             .disabled(!dirty)
@@ -97,7 +92,6 @@ struct SettingsView: View {
         .padding(12)
     }
 
-    /// 이름 변경 시 평소/일시 전환 참조와 선택도 함께 바꾼다. 실패하면 false.
     private func rename(at i: Int, to new: String) -> Bool {
         let new = new.trimmingCharacters(in: .whitespaces)
         let old = draft.profiles[i].name
@@ -131,8 +125,6 @@ struct SettingsView: View {
         selected = draft.profiles.first?.name
     }
 }
-
-// MARK: - 프로필 편집
 
 struct ProfileEditor: View {
     @EnvironmentObject var model: AppModel
@@ -239,8 +231,6 @@ struct ProfileEditor: View {
     }
 }
 
-// MARK: - 단축키 입력
-
 struct HotkeyField: View {
     @EnvironmentObject var model: AppModel
     @Binding var hotkey: String?
@@ -268,14 +258,11 @@ struct HotkeyField: View {
     private func start() {
         message = nil
         recording = true
-        model.suspendHotkeys() // 녹화 중 기존 단축키가 가로채지 않도록
+        model.suspendHotkeys()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-            if e.keyCode == 53 { stop(); return nil } // Esc
-            var mods: UInt32 = 0
-            if e.modifierFlags.contains(.command) { mods |= Hotkey.cmd }
-            if e.modifierFlags.contains(.option) { mods |= Hotkey.opt }
-            if e.modifierFlags.contains(.control) { mods |= Hotkey.ctrl }
-            if e.modifierFlags.contains(.shift) { mods |= Hotkey.shift }
+            if e.keyCode == 53 { stop(); return nil }
+            let mods = [(NSEvent.ModifierFlags.command, Hotkey.cmd), (.option, Hotkey.opt), (.control, Hotkey.ctrl), (.shift, Hotkey.shift)]
+                .reduce(UInt32(0)) { e.modifierFlags.contains($1.0) ? $0 | $1.1 : $0 }
             if let hk = Hotkey(keyCode: UInt32(e.keyCode), modifiers: mods) {
                 if taken.contains(where: { Hotkey($0) == hk }) {
                     message = L("Another profile already uses this hotkey", "다른 프로필이 쓰는 단축키입니다")
@@ -298,8 +285,6 @@ struct HotkeyField: View {
     }
 }
 
-// MARK: - 일반 설정
-
 struct GeneralSettings: View {
     @EnvironmentObject var model: AppModel
     @Binding var draft: Config
@@ -307,7 +292,6 @@ struct GeneralSettings: View {
     var body: some View {
         Form {
             Section(L("Language", "언어")) {
-                // 언어를 잘못 바꿔도 찾을 수 있도록 라벨은 두 언어를 함께 표기한다
                 Picker("Language / 언어", selection: $draft.language) {
                     ForEach(Language.allCases) { Text($0.displayName).tag($0) }
                 }

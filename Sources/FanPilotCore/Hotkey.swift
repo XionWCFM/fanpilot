@@ -1,9 +1,14 @@
 import Foundation
 
-/// "ctrl+opt+cmd+m" 형태의 단축키 문자열을 파싱한다.
-/// keyCode는 macOS 가상 키코드(ANSI 배열), modifiers는 Carbon 수정키 비트값이다.
 public struct Hotkey: Equatable {
     public static let cmd: UInt32 = 0x0100, shift: UInt32 = 0x0200, opt: UInt32 = 0x0800, ctrl: UInt32 = 0x1000
+    static let modifierNames: [(bit: UInt32, name: String, symbol: String)] = [
+        (ctrl, "ctrl", "⌃"), (opt, "opt", "⌥"), (shift, "shift", "⇧"), (cmd, "cmd", "⌘"),
+    ]
+    static let aliases: [String: UInt32] = [
+        "cmd": cmd, "command": cmd, "⌘": cmd, "shift": shift, "⇧": shift,
+        "opt": opt, "option": opt, "alt": opt, "⌥": opt, "ctrl": ctrl, "control": ctrl, "⌃": ctrl,
+    ]
 
     public let keyCode: UInt32
     public let modifiers: UInt32
@@ -14,47 +19,24 @@ public struct Hotkey: Equatable {
         guard let last = parts.last, let code = Self.keyCodes[last] else { return nil }
         var mods: UInt32 = 0
         for p in parts.dropLast() {
-            switch p {
-            case "cmd", "command", "⌘": mods |= Self.cmd
-            case "shift", "⇧": mods |= Self.shift
-            case "opt", "option", "alt", "⌥": mods |= Self.opt
-            case "ctrl", "control", "⌃": mods |= Self.ctrl
-            default: return nil
-            }
+            guard let bit = Self.aliases[p] else { return nil }
+            mods |= bit
         }
-        // 수정키 없는 단축키는 일반 타이핑을 가로채므로 F키만 허용
         guard mods != 0 || last.hasPrefix("f") && last.count > 1 else { return nil }
         keyCode = code; modifiers = mods; key = last
     }
 
     public init?(keyCode: UInt32, modifiers: UInt32) {
         guard let name = Self.keyCodes.first(where: { $0.value == keyCode })?.key else { return nil }
-        var parts: [String] = []
-        if modifiers & Self.ctrl != 0 { parts.append("ctrl") }
-        if modifiers & Self.opt != 0 { parts.append("opt") }
-        if modifiers & Self.shift != 0 { parts.append("shift") }
-        if modifiers & Self.cmd != 0 { parts.append("cmd") }
-        self.init((parts + [name]).joined(separator: "+"))
+        self.init(Self.compose(modifiers, name, \.name, "+"))
     }
 
-    /// 표준 표기 문자열 ("ctrl+opt+cmd+m")
-    public var string: String {
-        var parts: [String] = []
-        if modifiers & Self.ctrl != 0 { parts.append("ctrl") }
-        if modifiers & Self.opt != 0 { parts.append("opt") }
-        if modifiers & Self.shift != 0 { parts.append("shift") }
-        if modifiers & Self.cmd != 0 { parts.append("cmd") }
-        return (parts + [key]).joined(separator: "+")
-    }
+    public var string: String { Self.compose(modifiers, key, \.name, "+") }
+    public var symbol: String { Self.compose(modifiers, key.uppercased(), \.symbol, "") }
 
-    /// 메뉴 표시용 ("⌃⌥⌘M")
-    public var symbol: String {
-        var s = ""
-        if modifiers & Self.ctrl != 0 { s += "⌃" }
-        if modifiers & Self.opt != 0 { s += "⌥" }
-        if modifiers & Self.shift != 0 { s += "⇧" }
-        if modifiers & Self.cmd != 0 { s += "⌘" }
-        return s + key.uppercased()
+    private static func compose(_ mods: UInt32, _ key: String, _ label: KeyPath<(bit: UInt32, name: String, symbol: String), String>,
+                                _ separator: String) -> String {
+        (modifierNames.filter { mods & $0.bit != 0 }.map { $0[keyPath: label] } + [key]).joined(separator: separator)
     }
 
     static let keyCodes: [String: UInt32] = [
