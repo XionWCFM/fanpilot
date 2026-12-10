@@ -9,8 +9,13 @@ pkill -x FanPilotBar 2>/dev/null || true
 rm -rf /Applications/FanPilot.app
 cp -R dist/FanPilot.app /Applications/
 
-echo "==> 데몬 설치 (관리자 암호가 필요합니다)"
-sudo /Applications/FanPilot.app/Contents/Resources/fanpilot install --user "$USER"
+CLI=/Applications/FanPilot.app/Contents/Resources/fanpilot
+if cmp -s "$CLI" /usr/local/bin/fanpilot && launchctl print system/com.xionwcfm.fanpilot >/dev/null 2>&1; then
+  echo "==> 데몬 변경 없음, 재설치 생략"
+else
+  echo "==> 데몬 설치 (관리자 암호가 필요합니다)"
+  sudo "$CLI" install --user "$USER"
+fi
 
 open /Applications/FanPilot.app
 echo
